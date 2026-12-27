@@ -1,0 +1,196 @@
+{
+  "system_architecture": {
+    "version": "4.3",
+    "created_at": "2026-12-26",
+    "edition": "Modular Core + Domain Packs + Deployment Profiles Edition (Hardware- & Country-Agnostic Core, Pluggable Adapters, Scoped Migrations, 2-Role SQL Security & Ben's Multi-Zone Local-GPU Instance)",
+    "description": "Sauber geschichtete, übertragbare KI-Infrastruktur: Ein universeller, minimaler Python-/Postgres-Kern (core/), optionale Fach-Module (packs/), austauschbare Deployment-Profile (Single-Node-Cloud vs. Multi-Zone-Local-GPU) und ein persönliches Konfigurations-Overlay (config/).",
+    "changelog_from_4_2": [
+      "Harte Trennung in 3 Schichten: core/ (100 % generisch, länder- und hardwareunabhängig), packs/ (optionale Fach-Module mit eigenen Migrationen & Views) und config/ (persönliches Overlay inkl. Deployment-Profil).",
+      "Core-Schema entschlackt: Persönliche und länderspezifische Felder (diet_type, feste deutsche MwSt-Sätze, ELSTER-Tabellen, v_vegan_analyse, v_elster_export) aus core/ entfernt und in optionale Domain-Packs (packs/de_tax_elster/, packs/nutrition_tracking/) ausgelagert.",
+      "Scoped Migrations: system.schema_migrations trackt Versionen getrennt nach scope ('core' vs. 'pack:<name>'), sodass Core-Updates niemals mit persönlichen Packs kollidieren.",
+      "Zwei offizielle Deployment-Profile eingeführt: 'single_node_cloud' (1-Klick-Standard für Freunde/Person B inkl. optionalem packs/nocodb_ui) und 'multi_zone_local_gpu' (Bens 3-Zonen-Setup mit Mac Studio, Gaming-Guard & LiteLLM-Slot-Hook).",
+      "Ingest & Output als steckbare Adapter: Telegram, Gmail, SMB, Paperless-Upload, Immich und Obsidian sind optionale Adapter, die pro Nutzer in config/ aktiviert werden.",
+      "Audit-Log & Manual-Edit-Schutz präzisiert: Optionaler Postgres-Trigger auf life.* setzt bei manuellen Desktop-SQL-Änderungen (ben_sql) automatisch user_locked=true und schreibt ins system.audit_log."
+    ],
+    "layer_architecture": {
+      "layer_1_core": {
+        "repo_path": "core/",
+        "rule": "Enthält ausschließlich universelle Logik und Datenstrukturen. Keine länderspezifischen Steuerregeln, keine persönlichen Lebensstil-Felder, keine Annahmen über NixOS, Mac Studio oder Telegram.",
+        "components": [
+          "homelab-pipeline (deterministischer Ingest-Router, Async-Worker Welt A, Pydantic-Validator, Bank-Fuzzy-Matcher, Adapter-Interface)",
+          "homelab-sidecar (isolierter Container aus derselben Codebase: network_mode: none, 1 GB RAM-Limit, SHA-256-Dedup, EXIF-Transpose, Pre-Resize 2400 px, OpenCV-Zuschnitt mit Vollbild-Fallback, CLAHE, img2pdf <500 KB, PyMuPDF-Entschlüsselung & seitenweise Textprüfung)",
+          "SlotManager (atomares Pool-Leasing via SELECT ... FOR UPDATE & Job-Claim via SKIP LOCKED)",
+          "core/migrations/ (universelle SQL-Basis-Migrationen)",
+          "Validierte Write-Tools / MCP-Basis-Verträge für Agenten (Welt B)"
+        ],
+        "universal_postgresql_schemas": {
+          "db_roles": {
+            "pipeline_rw": "Lese-/Schreibrechte für homelab-pipeline und validierte Write-Tools.",
+            "agent_ro": "Strikte READ-ONLY-Rolle (SELECT auf system.* und life.*) für freie analytische SQL-Abfragen durch den Agenten."
+          },
+          "schema_system": [
+            "system.schema_migrations (scope ['core'|'pack:<name>'], version, applied_at, checksum)",
+            "system.artifacts (id, typ, pfad, zone, git_repo, last_modified_at, current_commit_hash, kurzbeschreibung, tags[])",
+            "system.artifact_versions (id, artifact_id, version_nr, commit_hash, changed_at, author, change_summary)",
+            "system.audit_log (id, occurred_at, actor ['agent_tool'|'pipeline'|'manual_sql'], target_table, target_id, action, diff_json)"
+          ],
+          "schema_runtime": [
+            "runtime.resource_pools (pool_id, max_slots, paused, reserved_for_user, reserved_expires_at, updated_at)",
+            "runtime.active_leases (lease_id, pool_id, holder, lock_key, acquired_at, expires_at)",
+            "runtime.dispatch_queue (id, kind, payload_json, lock_key, priority, window_policy ['any'|'day'|'night'], status ['pending'|'running'|'done'|'dead_letter'], attempts, max_attempts, retry_after, last_error, completed_at)"
+          ],
+          "schema_life_base": [
+            "life.documents (id, paperless_doc_id UNIQUE, file_sha256, doc_type, source, status ['raw'|'clean'|'error'], rules_version, processed_at, needs_review, user_locked)",
+            "life.media (id, external_asset_id, file_path, media_type, captured_at, tags[])",
+            "life.bank_transactions (id, tx_hash UNIQUE, booked_at, counterparty, amount, currency, purpose, category)",
+            "life.receipts (id, document_id, paperless_doc_id UNIQUE, bank_tx_id, match_status ['unmatched'|'auto_matched'|'manual_matched'|'cash'], purchased_at, merchant, total_amount, currency, payment_method, rules_version, processed_at, needs_review, user_locked, extra_meta JSONB)",
+            "life.receipt_items (id, receipt_id, raw_name, clean_name, brand, quantity, unit, total_price, tax_rate NUMERIC(5,2), main_category, sub_category, tags[] GIN-Index, extra_attrs JSONB)"
+          ],
+          "base_views": [
+            "life.v_monthly_summary (Einnahmen vs. Ausgaben pro Monat/Kategorie)"
+          ],
+          "jsonb_hygiene_rule": "Schlüsselnamen in extra_attrs und extra_meta (gesteuert über extraction_rules.yaml + aktive Packs) werden niemals umbenannt — nur neue hinzugefügt oder alte auf active: false gesetzt."
+        },
+        "pluggable_adapters": {
+          "ingest": ["paperless_webhook", "smb_inbox", "gmail_readonly", "telegram_dropzone"],
+          "media_archive": ["paperless_ngx", "immich", "local_folder"],
+          "output_and_ui": ["obsidian_readonly_export, nocodb_ui", "telegram_alerts", "webhook_alerts"]
+        }
+      },
+      "layer_2_domain_packs": {
+        "repo_path": "packs/",
+        "rule": "Optionale, sauber gekapselte Fach-Module mit eigenen Migrationen (packs/<name>/migrations/*.sql), Prompt-/Extraktions-Fragmenten und SQL-Views. Aktivierung ausschließlich über config/packs.yaml.",
+        "available_packs": [
+          {
+            "pack_id": "de_tax_elster",
+            "purpose": "Deutsche Steuer- und MwSt-Logik (ELSTER)",
+            "adds": [
+              "Tabelle life.tax_entries (id, tax_year, receipt_id, receipt_item_id, elster_anlage, anteil_prozent, status ['offen'|'geklärt'|'privat'], begruendung)",
+              "View life.v_elster_export (gruppiert nach ELSTER-Anlagen inkl. Summen, Begründung & paperless_doc_id)",
+              "Vision-Prompt-Regel: Liest auf deutschen Kassenbons zwingend zuerst die Steuer-Legende ganz unten (A/B -> 7 %/19 %) vor der Positions-Zuordnung",
+              "Agent Write-Tool: update_tax_entry (mit Audit-Log & user_locked=true)"
+            ]
+          },
+          {
+            "pack_id": "nutrition_tracking",
+            "purpose": "Lebensmittel- & Ernährungsanalyse (z. B. vegan/vegetarisch/tierisch)",
+            "adds": [
+              "Extraktionsregel für extra_attrs->>'diet_type' ['vegan'|'vegetarisch'|'tierisch'|'n/a']",
+              "View life.v_vegan_analyse (Lebensmittel-, Ernährungs- & MwSt-Vergleiche)"
+            ]
+          },
+          {
+            "pack_id": "obsidian_cockpit",
+            "purpose": "Einweg-Markdown-Export aus Postgres-Views in ein lokales Obsidian-Dashboard (Read-Only)",
+            "adds": [
+              "Exporter-Job für Abrechnung, offene Steuerposten und Systemstatus nach Dashboard/"
+            ]
+          },
+          {
+            "pack_id": "nocodb_ui",
+            "purpose": "Optionale Web-Tabellen-Oberfläche auf Postgres (empfohlen für weniger technische Nutzer / Person B ohne Desktop-SQL-Client)",
+            "adds": [
+              "Docker-Compose-Overlay für gepinnten NocoDB-Container (External Postgres Source)"
+            ]
+          }
+        ]
+      },
+      "layer_3_deployment_profiles": {
+        "single_node_cloud": {
+          "target_audience": "Freunde / Person B / Einsteiger",
+          "topology": "1 Gerät (VPS, Mini-PC, Mac Mini oder NAS) mit 1 docker-compose.yml",
+          "llm_backend": "Cloud-APIs via LiteLLM (cloud_pool: max_slots: 10)",
+          "enabled_features": "Kein Gaming-Guard, kein lokaler GPU-Slot-Hook, keine Multi-Zone-Syncs; optional packs/nocodb_ui als komfortable Korrektur-UI."
+        },
+        "multi_zone_local_gpu": {
+          "target_audience": "Power-User mit lokalem Compute-Node (Bens Setup)",
+          "topology": "Zone 1 (24/7 Control Plane) + Zone 2 (lokales GPU/Unified-Memory Compute-Brain) + Zone 3 (isolierte Sandbox)",
+          "llm_backend": "Lokales Ollama + optionaler Cloud-Fallback über LiteLLM",
+          "enabled_features": "LiteLLM Pre-Call-Hook (Split-Brain-Schutz auf runtime.active_leases), pool-spezifischer Gaming-Guard, asynchrones Gateway-Parken (Option A), Pull-Backup der Kronjuwelen."
+        }
+      }
+    },
+    "personal_instance_overlay_ben": {
+      "config_path": "config/ (privates Overlay, strikt getrennt von core/)",
+      "active_profile": "multi_zone_local_gpu",
+      "active_packs": ["de_tax_elster", "nutrition_tracking", "obsidian_cockpit"],
+      "inactive_packs": ["nocodb_ui"],
+      "active_adapters": {
+        "ingest": ["telegram_dropzone (T1054, Album-Bündelung, stille 👍)", "gmail_readonly (OAuth2 published App)", "smb_inbox (/mnt/data/inbox/)", "paperless_webhook"],
+        "media_archive": ["paperless_ngx", "immich"],
+        "output_and_ui": ["obsidian_readonly_export (Zone 2 Dashboard/)", "telegram_alerts (T15 Verwaltung, Dead Man's Switch)"]
+      },
+      "source_of_truth_boundaries": {
+        "git_on_disk": "Schreib-Wahrheit für Code, SOUL.md, Skills, Pläne und Configs.",
+        "postgresql": "Lese- & Such-Wahrheit (Data Explorer) für Fakten, Links, System-Artefakte, Git-Historie (fail-open post-commit-Hook), Finanzen, Steuer und Runtime-Slots.",
+        "paperless_ngx": "Physisches Archiv für Original-PDFs, Belege und unveränderliche System-Berichte (z. B. ELSTER-Export-PDF).",
+        "immich": "Physisches Archiv für Fotos und Videos.",
+        "obsidian": "Reines Nutzer-Cockpit auf Zone 2: Dashboard/ (Read-Only Einweg-Export, von Hermes ignoriert) + Notizen/ (Uni, D&D, Ideen; Git-versioniert).",
+        "bulk_manual_editing": "Lokaler Desktop-SQL-Client auf Zone 2 (TablePlus / Beekeeper Studio / DBeaver) über SSH-Tunnel zu Zone 1 Postgres (mit optionalem Audit-/user_locked-Trigger)."
+      },
+      "physical_network_and_desk_topology": {
+        "wan_gateway_router": "AVM FRITZ!Box 7530 AX (DHCP-Reservierungen: Zone 1 = 192.168.178.43, Zone 2 = 192.168.178.41, HAOS-VM = 192.168.178.46; IPv6-ULA für Matter/Thread; kein Port-Forwarding)",
+        "local_lan_backbone": "Unmanaged 2.5GbE-Switch (Zone 1, Zone 2, Gaming-Laptop/PS4)",
+        "network_mesh": "Tailscale (Zone 1 100.103.180.106) + lokale L2-Bridge br0 für Matter/mDNS",
+        "desk_isolation_rule": "Matter/Thread-Stick (ZBT-1) und externe 2-TB-USB-SSD bleiben fest an Zone 1 (nie am KM-Switch)."
+      },
+      "storage_and_device_allocation": {
+        "zone_1_internal_nvme_1tb": "Live-Produktion (Hot): NixOS-Root, HAOS-VM (haos.qcow2), /opt/homelab/, alle aktiven Postgres-DBs, latenzkritische Docker-Volumes (Paperless, Minecraft, Immich bis ~400–500 GB). Keine lokalen Backup-Repos.",
+        "zone_1_external_usb_ssd_2tb": "Backup-Tresor & Kalt-Speicher (LUKS + Btrfs auf /mnt/data): Primäres Restic-Repo (/mnt/data/backup/), HAOS-.tar-Ablage, SMB-Inbox (/mnt/data/inbox/) & Sidecar-Staging. Keine Live-DBs.",
+        "zone_2_mac_studio_ssd_512gb": "Compute-Brain + Zweit-Kopie (nur Kronjuwelen): macOS, Ollama-Modelle, Hermes, Obsidian, Pull-Restic-Repo (Formel + Postgres-Dumps + Paperless-PDFs + HAOS-.tar + state.db + Notizen; ohne Immich-Rohmedien & Minecraft-Welt).",
+        "bitrot_and_offsite": "Deterministischer Bitrot-Check via 'restic check --read-data-subset=<Monat>/12'; Hetzner Storage Box als hochpriorisiertes 3-2-1-Offsite-Ziel."
+      },
+      "gaming_split_policy": {
+        "mac_studio_m4_max": "Minecraft Java Client ONLY (Prism Launcher). Gaming-Guard setzt ausschließlich paused=true auf dem Pool 'local_gpu' in runtime.resource_pools und entlädt Ollama; Cloud-Pools laufen ungestört weiter.",
+        "razer_laptop_windows": "Alle nativen Windows- & Anti-Cheat-Titel.",
+        "mini_pc_server": "24/7 PaperMC-Server (mc-paper) + PlayIt-Tunnel."
+      },
+      "zones": {
+        "zone_1_vault_and_24_7_control_plane": {
+          "hardware": "Minisforum EliteMini (192.168.178.43, 16 Threads, ~29 GiB RAM, 1 TB interne NVMe + 2 TB externe LUKS/Btrfs-USB-SSD, ZBT-1 Matter/Thread-Stick)",
+          "host_os": "NixOS 26.05 (Yarara), headless, TPM2-LUKS-Auto-Unlock (PCR7) + initrd-SSH-Rescue; Tabuzonen (configuration.nix, Disk-Tools, Docker-Freigaben, Secrets) bleiben manuell bei Ben.",
+          "services": [
+            "homelab-postgres (postgres:16-alpine gepinnt, 2-Rollen-Sicherheit: pipeline_rw, agent_ro/hermes_ro)",
+            "homelab-litellm (gepinnter Tag, Port 4000, logische Routen cap-chat/cap-vision/cap-planner -> qwen4:35b + optional Cloud-Fallback, Pre-Call-Callback token_pings.py gegen runtime.active_leases)",
+            "homelab-pipeline (Core + aktive Packs & Adapter)",
+            "homelab-sidecar (Crash-isoliert, network_mode: none, 1 GB RAM-Limit)",
+            "homelab-paperless (gepinnter Tag, Port 8000, User hermes-worker ohne Löschrecht HTTP 403, Auto-ML aus, Progressive Enhancement status:raw -> status:clean)",
+            "homelab-immich (Foto- und Video-Archiv)",
+            "vm_haos (KVM/QEMU, 192.168.178.46, MemoryMax=6G, HAOS 18.4, ZBT-1 Matter/Thread, MCP-Admin nur für Profil 'smart-home'/Bobby)",
+            "mc-paper (24/7 PaperMC-Server + PlayIt-Tunnel)"
+          ]
+        },
+        "zone_2_continuous_compute_brain": {
+          "hardware": "Mac Studio M4 Max (192.168.178.41, 64 GB Unified Memory, 512 GB SSD)",
+          "services": [
+            "ollama (0.40.21+, qwen4:35b Q4_K_M inkl. Vision mmproj resident keep_alive: -1; OLLAMA_NUM_PARALLEL & num_ctx synchronisiert mit runtime.resource_pools)",
+            "hermes_agent (Welt B: 7 Profile, 2 Gruppenräume Lernen/Spieleabende, Hermes Mobile Haupt-Chat, Telegram LUMEN Inbox/Push, Read-Only SQL via hermes_ro, validierte Write-Tools, lokales Fallback-Profil auf localhost:11434)",
+            "obsidian_cockpit (Dashboard/ Read-Only + Notizen/ Git-versioniert)",
+            "desktop_sql_client (TablePlus / Beekeeper / DBeaver via SSH-Tunnel)",
+            "tts_wrapper (Qwen3-TTS LaunchAgent auf Apple Silicon)"
+          ]
+        },
+        "zone_3_isolated_sandbox": {
+          "environment": "OrbStack Container (on-demand)",
+          "role": "Isolierte Sandbox für Restore-Tests (Restic/Postgres), Core-/Pack-Migrations-Tests, Adapter-Tests und Coding-Experimente ohne Zugriff auf Zone-1-Secrets oder Backups."
+        }
+      },
+      "monitoring_principle": "Dead Man's Switch: Stiller Betrieb; Benachrichtigung in Telegram T15 Verwaltung nur bei Fehlern (Backup > 36 h, dead_letter > 0, Worker > 48 h inaktiv, Bitrot-Fehler).",
+      "prioritized_next_hardware_and_offsite": [
+        "HOHE PRIORITÄT: 600–800-VA-USV mit USB-HID (NUT auf NixOS) für Zone 1 + 2-TB-USB-SSD + FRITZ!Box + 2.5GbE-Switch.",
+        "HOHE PRIORITÄT: Hetzner Storage Box als 3-2-1-Offsite-Backup-Ziel (inkl. Immich-Rohmedien & Minecraft-Welt).",
+        "GEPARKT: FRITZ!Box-WAN-Konfiguration."
+      ]
+    },
+    "guardrails_v4_3": [
+      "Core-Reinheit: Keine länderspezifischen oder persönlichen Felder in core/ — alles Fachliche lebt in packs/.",
+      "Scoped Migrations: Core- und Pack-Migrationen laufen unabhängig voneinander über system.schema_migrations.",
+      "2-Rollen-SQL-Schutz: Agent liest frei via agent_ro, schreibt aber niemals freies SQL, sondern nur über enge, auditierte Tools.",
+      "Crash-Isolation: Sidecar (OpenCV/PyMuPDF) läuft isoliert (1 GB RAM, network_mode: none).",
+      "Kein Split-Brain & Mobile-Sicherheit: LiteLLM Pre-Call-Hook + Python-Worker teilen sich runtime.active_leases; Tages-Schritte < 60 s + asynchrones Gateway-Parken (Option A).",
+      "Kein Anker-Effekt & kein Überschreiben: cap-vision liest immer das Original-Bild/PDF; user_locked=true schützt manuelle Korrekturen (inkl. optionalem Trigger bei Desktop-SQL-Edits).",
+      "Fail-Open Git-Hook: Lokale Commits auf Zone 2 scheitern niemals bei Zone-1-Wartung.",
+      "5-Beleg-Testset: Änderungen an extraction_rules.yaml, Packs oder Modellwechsel werden zuerst per Dry-Run gegen 5 Referenz-Belege getestet."
+    ]
+  }
+}

@@ -1,0 +1,28 @@
+# v4.3 Config-Overlay (Ben-Overlay, 27.12.2026)
+deployment_profile: multi_zone_local_gpu   # Zone 1 Control-Plane + Zone 2 Mac-Studio-Brain + Zone 3 Sandbox
+
+active_packs:
+  - de_tax_elster        # life.tax_entries + v_elster_export (Steuer-Legende vor Positions-Zuordnung)
+  - nutrition_tracking    # diet_type + v_vegan_analyse
+  - obsidian_cockpit      # Exporter -> Zone-2 Dashboard/ (read-only)
+
+inactive_packs:
+  - nocodb_ui             # Overlay nur, wenn UI gebraucht wird
+
+adapters:
+  ingest:
+    - telegram_dropzone    # T1054 -> Sidecar (telegram_routes.yaml: final_only, life.person_ledger)
+    - gmail_readonly       # OAuth2 published App
+    - smb_inbox            # /mnt/data/inbox/
+    - paperless_webhook    # Ph.5: Logik liegt in core/pipeline.py
+  media_archive:
+    - paperless_ngx
+    - immich
+  output_and_ui:
+    - obsidian_readonly_export   # Zone 2 Dashboard/
+    - telegram_alerts            # T15 Verwaltung (Dead Man's Switch)
+    - nocodb_ui                 # optional (Pack inaktiv, Compose-Overlay)
+
+rules:
+  jsonb_hygiene: "Schlüssel in extra_attrs/extra_meta niemals umbenennen; nur add oder active:false"
+  testset: "5-Beleg-Dryrun vor extraction_rules-/Pack-/Modellwechsel -> tests/5beleg/"

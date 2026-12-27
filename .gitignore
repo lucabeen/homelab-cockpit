@@ -1,0 +1,15 @@
+backups/
+*.bak*
+.env*
+.git-secrets/
+__pycache__/
+haos/
+minecraft/
+minecraft-paper/
+nixos/
+vanillaplus-core/
+docker/
+litellm/
+dump-poller/
+scripts/logs/
+systemd/

@@ -1,0 +1,4 @@
+Standard-Dokument: Mietvertrag Wohnung Bruedtweg 35, 21033 Hamburg
+Vertragsgegenstand: Wohnraummiete, Laufzeit 01.01.2027 - 31.12.2029
+Keine Split-Aufteilung, keine Sonder-Steuerlogik.
+Kategorisierung: dokumentart=vertrag, korrespondent=Vermieter, kategorie=Vertraege/Abos.

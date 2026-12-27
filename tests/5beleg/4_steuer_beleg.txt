@@ -1,0 +1,5 @@
+Steuerrelevanter Beleg: Fachliteratur Anschaffung 12/2026
+Rechnung Statistik (2016, 8th), 42.00 EUR, MwSt 7 % (Buch)
+Anlage: Euer / ERS - abzugsfaehiger Betriebsauswand
+ELSTER-Logik: Steuer-Legende unten zuerst (A 7 % / B 19 %) vor Positions-Zuordnung.
+tax_entries: tax_year 2026, elster_anlage Euer, anteil 100 %, status geklaert.

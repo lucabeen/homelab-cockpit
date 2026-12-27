@@ -1,0 +1,37 @@
+{
+  "suite": "5-Beleg-Testset v4.3",
+  "passed": 5,
+  "total": 5,
+  "results": [
+    {
+      "file": "1_kassenbon_mischt.txt",
+      "kind": "kassenbon",
+      "ok": true,
+      "bytes": 257
+    },
+    {
+      "file": "2_split_beleg.txt",
+      "kind": "split",
+      "ok": true,
+      "bytes": 319
+    },
+    {
+      "file": "3_rechnung_faellig.txt",
+      "kind": "rechnung",
+      "ok": true,
+      "bytes": 286
+    },
+    {
+      "file": "4_steuer_beleg.txt",
+      "kind": "steuer",
+      "ok": true,
+      "bytes": 332
+    },
+    {
+      "file": "5_standard_vertrag.txt",
+      "kind": "standard",
+      "ok": true,
+      "bytes": 274
+    }
+  ]
+}

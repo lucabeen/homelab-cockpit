@@ -1,0 +1,283 @@
+name: homelab
+
+networks:
+  homelab_net:
+    name: homelab_net
+    driver: bridge
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: homelab-postgres
+    restart: unless-stopped
+    networks: [homelab_net]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      PGTZ: Europe/Berlin
+    volumes:
+      - /opt/homelab-data/docker/postgresql:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  litellm:
+    image: ghcr.io/berriai/litellm@sha256:4c0ffb4e1a449508a1b3059960d5529c14b345ed99ec891db5ce33340594b52f
+    container_name: homelab-litellm
+    restart: unless-stopped
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    networks: [homelab_net]
+    ports: ["4000:4000"]
+    environment:
+      - MAC_STUDIO_IP=${MAC_STUDIO_IP}
+      - PYTHONPATH=/app
+      - OLLAMA_API_BASE=http://${MAC_STUDIO_IP}:11434
+      - DATABASE_URL=postgresql://homelab:${POSTGRES_PASSWORD}@postgres:5432/litellm
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
+    volumes:
+      - ./litellm/config.yaml:/app/config.yaml:ro
+      - ./litellm/token_pings.py:/app/token_pings.py:ro
+      - ./litellm/state:/app/state
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4000/health/liveliness')"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  n8n:
+    image: n8nio/n8n@sha256:7281f487a2a31e0ecc9cb475f99893da3ec02340901d10bc2479b03ee0a4bf29
+    container_name: homelab-n8n
+    restart: unless-stopped
+    networks: [homelab_net]
+    ports: ["5678:5678"]
+    environment:
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=postgres
+      - DB_POSTGRESDB_PORT=5432
+      - DB_POSTGRESDB_USER=homelab
+      - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD}
+      - DB_POSTGRESDB_DATABASE=n8n
+      - GENERIC_TIMEZONE=Europe/Berlin
+      - TZ=Europe/Berlin
+      - N8N_SECURE_COOKIE=false
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY}
+    volumes:
+      - /opt/homelab-data/docker/n8n:/home/node/.n8n
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:5678/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+  # ── Phase 3: NocoDB + Paperless-ngx + Immich ─────────────────────────────
+  nocodb:
+    image: nocodb/nocodb@sha256:8ece332c2ebcf55aba9f7b1669b41995b983e91641b305d67aff6d4e237e2897
+    container_name: homelab-nocodb
+    restart: unless-stopped
+    environment:
+      - NC_DB=pg://postgres:5432?u=${POSTGRES_USER}&p=${POSTGRES_PASSWORD}&d=nocodb
+      - FUSE_ENABLED=false
+      - TZ=Europe/Berlin
+    ports:
+      - "8080:8080"
+    volumes:
+      - /opt/homelab-data/docker/nocodb:/usr/app/data
+    networks:
+      - homelab_net
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:8080/api/v1/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  paperless:
+    image: ghcr.io/paperless-ngx/paperless-ngx@sha256:f477d12a1ff8740d9a32bccc50814cd7740bf00d5e2694c294ae0334bb956539
+    container_name: homelab-paperless
+    restart: unless-stopped
+    environment:
+      - PAPERLESS_DBHOST=postgres
+      - PAPERLESS_SECRET_KEY=${PAPERLESS_SECRET_KEY}
+      - PAPERLESS_DBNAME=paperless
+      - PAPERLESS_DBUSER=${POSTGRES_USER}
+      - PAPERLESS_DBPASS=${POSTGRES_PASSWORD}
+      - PAPERLESS_REDIS=redis://paperless-redis:6379
+      - PAPERLESS_OCR_LANGUAGE=deu+eng
+      - PAPERLESS_TIMEZONE=Europe/Berlin
+      - PAPERLESS_URL=http://192.168.178.43:8000
+      - PAPERLESS_ALLOWED_HOSTS=paperless,192.168.178.43,127.0.0.1
+      - PAPERLESS_CONSUME_SHARED_VOLUME=true
+      - PAPERLESS_FILENAME_FORMAT={{created_year}}/{{correspondent}}/{{created_year}}-{{created_month}}-{{created_day}}_{{correspondent}}_{{document_type}}_{{title}}
+    ports:
+      - "8000:8000"
+    volumes:
+      - /opt/homelab-data/docker/paperless/media:/usr/src/paperless/media
+      - /opt/homelab-data/docker/paperless/data:/usr/src/paperless/data
+      - /opt/homelab-data/docker/paperless/consume:/usr/src/paperless/consume
+    networks:
+      - homelab_net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      paperless-redis:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  paperless-redis:
+    image: redis:7-alpine
+    container_name: homelab-paperless-redis
+    restart: unless-stopped
+    networks:
+      - homelab_net
+
+  # ── Immich: isolierter Block (eigene Vektor-DB + Valkey + ML) ──────────
+  immich-server:
+    image: ghcr.io/immich-app/immich-server@sha256:17eee2e51be12fe7c2d0bc0b5a851c5ffbdf62fca97b975373df7c5d62a13b4b
+    container_name: homelab-immich
+    restart: unless-stopped
+    environment:
+      - DB_DATA_TIMEOUT=60
+      - DB_HOSTNAME=immich-db
+      - DB_USERNAME=immich
+      - DB_PASSWORD=${IMMICH_DB_PASSWORD}
+      - DB_DATABASE_NAME=immich
+      - UPLOAD_LOCATION=/data
+      - IMMICH_MACHINE_LEARNING_URL=http://immich-ml:3003
+      - REDIS_HOSTNAME=immich-redis
+      - TZ=Europe/Berlin
+    ports:
+      - "2283:2283"
+    volumes:
+      - /opt/homelab-data/docker/immich/upload:/data
+    networks:
+      - homelab_net
+    depends_on:
+      immich-db:
+        condition: service_healthy
+      immich-redis:
+        condition: service_started
+      immich-ml:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:2283/api/server/ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  immich-db:
+    image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0
+    container_name: homelab-immich-db
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=immich
+      - POSTGRES_PASSWORD=${IMMICH_DB_PASSWORD}
+      - POSTGRES_DB=immich
+    volumes:
+      - /opt/homelab-data/docker/immich/db:/var/lib/postgresql/data
+    networks:
+      - homelab_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U immich -d immich"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  immich-redis:
+    image: valkey/valkey:8-alpine
+    container_name: homelab-immich-redis
+    restart: unless-stopped
+    command: ["valkey-server", "--appendonly", "yes"]
+    volumes:
+      - /opt/homelab-data/docker/immich/redis:/data
+    networks:
+      - homelab_net
+
+  immich-ml:
+    image: ghcr.io/immich-app/immich-machine-learning:release
+    container_name: homelab-immich-ml
+    restart: unless-stopped
+    volumes:
+      - /opt/homelab-data/docker/immich/ml-cache:/cache
+    networks:
+      - homelab_net
+
+  # ---- P4 (Ben 12.12.): Beleg-Sidecar + SMB-Inbox //zone1/inbox ----
+  homelab-sidecar:
+    image: homelab-sidecar:local
+    build: ./sidecar
+    container_name: homelab-sidecar
+    command: sleep infinity        # Keep-Alive; Pipeline laeuft per docker exec
+    restart: unless-stopped
+    network_mode: none            # kein Egress (Ben-Spec P4)
+    mem_limit: 1g                 # striktes RAM-Limit (Ben-Spec P4)
+    volumes:
+      - /opt/homelab-data/docker/paperless-sidecar:/data
+
+  homelab-smb:
+    image: docker.io/dperson/samba:latest
+    container_name: homelab-smb
+    restart: unless-stopped
+    ports:
+      - "445:445"
+    mem_limit: 512m               # README-Empfehlung (Samba-Speicherverbrauch)
+    volumes:
+      - /mnt/data/inbox:/data
+    # Share inbox: schreibbar, user-auth; User inbox -> uid 1000 / gid 100 (Host admin:users)
+    command: -s "inbox;/data;yes;no;no;inbox;none;;P4 Beleg-Inbox" -u "inbox;${INBOX_SMB_PASS};1000;;100" -p
+
+  # ── Phase 4.4: Telegram-Polling #Dump-Zone (Ben-GO 19.12.2026) ─────────────
+  homelab-dumppoller:
+    image: homelab-sidecar:local        # Python 3.12; lokales Image (kein Pull); Default-User root (Check 19.12.)
+    container_name: homelab-dumppoller
+    command: python -u /opt/dump-poller/poller.py
+    restart: unless-stopped
+    networks: [homelab_net]
+    mem_limit: 128m
+    volumes:
+      - /opt/homelab/secrets/lumen_dump_bot_token.txt:/run/secrets/tg_token:ro
+      - /opt/homelab/dump-poller/poller.py:/opt/dump-poller/poller.py:ro
+      - /opt/homelab-data/docker/dump-poller:/state
+
+  # ── Paperless via Handy: Caddy-Reverse-Proxy :80/:443 (http -> port-forward) ──
+  caddy:
+    image: caddy:2-alpine
+    container_name: homelab-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /opt/homelab/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+    networks:
+      - homelab_net
+
+  # ── S2: v4.3 Core-Worker (27.12.) ──
+  homelab-pipeline:
+    image: homelab-sidecar:local
+    container_name: homelab-pipeline
+    command: python -u /opt/homelab/core/main_worker.py
+    restart: unless-stopped
+    networks: [homelab_net]
+    mem_limit: 512m
+    volumes:
+      - /opt/homelab/core:/opt/homelab/core
+      - /opt/homelab/config:/opt/homelab/config:ro
+      - /opt/homelab/tests:/opt/homelab/tests:ro
+      - /opt/homelab/packs:/opt/homelab/packs
+      - /opt/homelab/Dashboard:/opt/homelab/Dashboard:rw

@@ -1,0 +1,6 @@
+Split-Beleg: Restaurantabend am 20.12.2026
+Gesamt 86.40 EUR, aufgeteilt auf 3 Paersonen:
+- Person A (Ben): Vorspeise + Hauptgang 32.00 EUR
+- Person B (Sofia): Hauptgang + Nachspeise 28.40 EUR
+- Person C (Max): Getraenke + Hauptgang 26.00 EUR
+Zahlung: geteilte Karte, je Person ein eigener Posten in life.person_ledger.
