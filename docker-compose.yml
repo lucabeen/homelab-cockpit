@@ -277,6 +277,8 @@ services:
     mem_limit: 512m
     volumes:
       - /opt/homelab/core:/opt/homelab/core
+      - /opt/homelab/Dashboard:/opt/homelab/Dashboard
+      - /opt/homelab/Architektur:/opt/homelab/Architektur
       - /opt/homelab/config:/opt/homelab/config:ro
       - /opt/homelab/tests:/opt/homelab/tests:ro
       - /opt/homelab/packs:/opt/homelab/packs

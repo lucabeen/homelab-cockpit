@@ -70,13 +70,28 @@ def obsidian_export():
 LAST_EXPORT = 0.0
 EXPORT_EVERY = int(os.environ.get("OBSIDIAN_EXPORT_SEC", "1800"))  # 30 min
 
+def git_auto_push():
+    """Repo 1 (homelab-cockpit): nur bei echten Änderungen committen + pushen."""
+    try:
+        import subprocess
+        def g(*a):
+            return subprocess.run(["git", "-C", "/opt/homelab"] + list(a),
+                                  capture_output=True, text=True, timeout=60).stdout.strip()
+        g("add", "-A")
+        if g("diff", "--cached", "--quiet") == "" :  #仍有 gestaged -> committen
+            g("commit", "-m", "auto: Dashboard/Architektur-Änderungen")
+            g("push", "origin", "main")
+            log("git push:committed+pushed")
+    except Exception as e:
+        log(f"git_auto_push Fehler: {e}")
+
 def loop():
     global LAST_EXPORT
     while True:
         try:
             ocr_kandidaten(); dump_to_nocodb(); kanban_idle()
             if time.time() - LAST_EXPORT >= EXPORT_EVERY:
-                obsidian_export(); LAST_EXPORT = time.time()
+                obsidian_export(); git_auto_push(); LAST_EXPORT = time.time()
         except Exception as e:
             log(f"Fehler: {e}")
         time.sleep(POLL)
