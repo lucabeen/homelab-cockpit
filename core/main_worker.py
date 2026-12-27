@@ -99,3 +99,19 @@ def loop():
 if __name__ == "__main__":
     log("homelab-pipeline gestartet (S2-Rest)")
     loop()
+
+def git_auto_push():
+    """Repo homelab-cockpit: nur bei echten Änderungen committen + pushen."""
+    try:
+        import subprocess
+        def g(*a):
+            return subprocess.run(["git", "-C", "/opt/homelab"] + list(a), capture_output=True, text=True, timeout=90).stdout.strip()
+        g("add", "-A")
+        if g("diff", "--cached", "--quiet") == "":
+            g("commit", "-m", "auto: Dashboard/Architektur-Änderungen")
+            out = g("push", "origin", "main")
+            log("git: committed + pushed")
+        else:
+            log("git: keine Änderungen")
+    except Exception as e:
+        log(f"git_auto_push Fehler: {e}")
